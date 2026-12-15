@@ -7,7 +7,7 @@ import matplotlib.pyplot as plt
 import streamlit as st
 import torch
 
-from audio_utils import LABELS, SAMPLE_RATE, load_audio_from_bytes
+from audio_utils import LABELS, load_audio_from_bytes
 from models import EmotionCNN, EmotionCRNN
 
 st.set_page_config(
@@ -17,7 +17,6 @@ st.set_page_config(
 )
 
 MODEL_DIR = Path("models")
-RESULTS_DIR = Path("results")
 
 EMOTION_BADGES = {
     "neutral": "😐 Neutral",
@@ -106,16 +105,10 @@ left_col, right_col = st.columns([1.05, 1.35], gap="large")
 with left_col:
     with st.container(border=True):
         st.subheader("1. Audio Input")
-        tab_mic, tab_upload = st.tabs(["Record Microphone", "Upload .wav File"])
-        with tab_mic:
-            recorded_audio = st.audio_input("Record 2–5 seconds of speech", sample_rate=SAMPLE_RATE)
-        with tab_upload:
-            uploaded_audio = st.file_uploader("Choose a .wav file", type=["wav"])
+        uploaded_audio = st.file_uploader("Upload speech audio (.wav)", type=["wav"])
 
-        active_source = recorded_audio if recorded_audio is not None else uploaded_audio
-
-        if active_source is not None and uploaded_audio is not None and recorded_audio is None:
-            st.audio(active_source.getvalue(), format="audio/wav")
+        if uploaded_audio is not None:
+            st.audio(uploaded_audio.getvalue(), format="audio/wav")
 
     with st.container(border=True):
         st.subheader("2. Model Selection")
@@ -129,16 +122,16 @@ with left_col:
             "Analyze Emotion",
             type="primary",
             use_container_width=True,
-            disabled=(active_source is None),
+            disabled=(uploaded_audio is None),
         )
 
 with right_col:
-    if active_source is None:
+    if uploaded_audio is None:
         with st.container(border=True):
             st.subheader("Prediction Results")
-            st.info("Record from your microphone or upload a `.wav` file on the left, then click **Analyze Emotion**.")
+            st.info("Upload a `.wav` speech recording on the left, then click **Analyze Emotion**.")
     else:
-        raw_bytes = active_source.getvalue()
+        raw_bytes = uploaded_audio.getvalue()
         try:
             audio, sr, logmel, mfcc_stats = load_audio_from_bytes(raw_bytes)
         except ValueError as err:
@@ -187,7 +180,7 @@ with right_col:
                             "Probability",
                             min_value=0.0,
                             max_value=1.0,
-                            format="%.1f%%",
+                            format="percent",
                         ),
                     },
                 )
@@ -215,7 +208,7 @@ with right_col:
                                 "Confidence",
                                 min_value=0.0,
                                 max_value=1.0,
-                                format="%.1f%%",
+                                format="percent",
                             )
                         },
                     )

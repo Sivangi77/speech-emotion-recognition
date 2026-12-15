@@ -21,11 +21,21 @@ LABELS = list(EMOTION_MAP.values())
 LABEL_TO_IDX = {name: i for i, name in enumerate(LABELS)}
 
 
+def trim_silence(audio: np.ndarray, top_db: float = 25.0) -> np.ndarray:
+    trimmed, _ = librosa.effects.trim(audio, top_db=top_db)
+    # Keep original if trimming removes almost everything
+    if len(trimmed) < int(0.3 * SAMPLE_RATE):
+        return audio
+    return trimmed
+
+
 def standardize_waveform(audio: np.ndarray, sr: int) -> np.ndarray:
     if audio.ndim > 1:
         audio = audio.mean(axis=1)
     if sr != SAMPLE_RATE:
         audio = librosa.resample(audio, orig_sr=sr, target_sr=SAMPLE_RATE)
+
+    audio = trim_silence(audio, top_db=25.0)
 
     if len(audio) < TARGET_LEN:
         audio = np.pad(audio, (0, TARGET_LEN - len(audio)))
@@ -42,6 +52,19 @@ def add_noise_snr(audio: np.ndarray, snr_db: float, rng: np.random.Generator) ->
     return audio + noise
 
 
+def augment_waveform(audio: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    aug = audio.astype(np.float32).copy()
+    # Simulate varying microphone distance / auto-gain levels
+    if rng.random() < 0.7:
+        gain = float(rng.uniform(0.5, 1.5))
+        aug = aug * gain
+    # Simulate ambient room / mic noise
+    if rng.random() < 0.6:
+        snr_db = float(rng.uniform(5.0, 20.0))
+        aug = add_noise_snr(aug, snr_db, rng)
+    return aug
+
+
 def waveform_to_logmel(audio: np.ndarray, sr: int) -> np.ndarray:
     clip = standardize_waveform(audio, sr)
     mel = librosa.feature.melspectrogram(
@@ -49,7 +72,7 @@ def waveform_to_logmel(audio: np.ndarray, sr: int) -> np.ndarray:
     )
     logmel = librosa.power_to_db(mel, ref=np.max)
     logmel = (logmel - logmel.mean()) / (logmel.std() + 1e-6)
-    return logmel.astype(np.float32)  # shape: (64, 251)
+    return logmel.astype(np.float32)
 
 
 def waveform_to_mfcc_stats(audio: np.ndarray, sr: int) -> np.ndarray:
@@ -61,7 +84,7 @@ def waveform_to_mfcc_stats(audio: np.ndarray, sr: int) -> np.ndarray:
     features = np.concatenate(
         [mfcc.mean(axis=1), mfcc.std(axis=1), delta.mean(axis=1), delta.std(axis=1)]
     )
-    return features.astype(np.float32)  # shape: (80,)
+    return features.astype(np.float32)
 
 
 def spec_augment(
@@ -101,7 +124,7 @@ def load_audio_from_bytes(file_bytes: bytes) -> tuple[np.ndarray, int, np.ndarra
         audio = audio.mean(axis=1)
     duration = len(audio) / float(sr)
     if duration < 0.3:
-        raise ValueError(f"Audio is too short ({duration:.2f}s). Upload at least 0.3s of speech.")
+        raise ValueError(f"Audio is too short ({duration:.2f}s). Provide at least 0.3s of speech.")
     if duration > 30.0:
         raise ValueError(f"Audio is too long ({duration:.1f}s). Keep clips under 30s.")
 

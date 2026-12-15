@@ -22,16 +22,14 @@ An applied audio machine learning and deep learning project that classifies shor
 3. **CRNN (CNN + BiGRU):** Combines convolutional layers for feature extraction with a Bidirectional GRU to learn temporal patterns across 62 time frames.
 4. **CRNN with Noise and SpecAugment:** Uses the CRNN architecture with training-time Gaussian noise augmentation (5–20 dB SNR) and SpecAugment time and frequency masking to improve robustness.
 
-## Test Results
-
-All models are evaluated using the same speaker-disjoint test set.
+## Test Results (Speaker-Disjoint)
 
 | Model | Clean Accuracy | Clean Macro-F1 | Clean UAR | 10 dB Noise Macro-F1 |
-|---|---:|---:|---:|---:|
-| RBF-SVM (MFCC + Delta) | 47.16% | 0.4452 | 0.4479 | 0.0967 |
-| 2D CNN (Clean) | 35.80% | 0.3027 | 0.3281 | 0.0602 |
-| CRNN (Clean) | 57.39% | 0.5417 | 0.5417 | 0.1167 |
-| **CRNN (Noise + SpecAugment)** | **58.52%** | **0.5501** | **0.5729** | **0.6036** |
+| :--- | :---: | :---: | :---: | :---: |
+| RBF-SVM (MFCC + Delta) | 48.86% | 0.4679 | 0.4688 | 0.0888 |
+| 2D CNN (Clean) | 31.82% | 0.2958 | 0.3073 | 0.2232 |
+| CRNN (Clean) | 54.55% | 0.5262 | 0.5260 | 0.2670 |
+| **CRNN (Noise + Gain + SpecAugment)** | **61.36%** | **0.6235** | **0.6146** | **0.5193** |
 
 ### Key Findings
 

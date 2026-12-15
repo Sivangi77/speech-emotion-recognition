@@ -15,6 +15,7 @@ from audio_utils import (
     LABELS,
     LABEL_TO_IDX,
     add_noise_snr,
+    augment_waveform,
     load_waveform_from_path,
     spec_augment,
     waveform_to_logmel,
@@ -87,9 +88,7 @@ class SERDataset(Dataset):
             feat = self.cached_X[idx]
         else:
             audio, sr = self.waveforms[idx]
-            if self.rng.random() < 0.6:
-                snr_db = float(self.rng.uniform(5.0, 20.0))
-                audio = add_noise_snr(audio, snr_db, self.rng)
+            audio = augment_waveform(audio, self.rng)
             feat = waveform_to_logmel(audio, sr)
             if self.rng.random() < 0.5:
                 feat = spec_augment(feat, self.rng)
@@ -97,7 +96,6 @@ class SERDataset(Dataset):
         x = torch.tensor(feat, dtype=torch.float32).unsqueeze(0)
         y = torch.tensor(self.labels[idx], dtype=torch.long)
         return x, y
-
 
 def compute_metrics(y_true: list[int], y_pred: list[int]) -> dict:
     return {
