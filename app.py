@@ -7,7 +7,7 @@ import matplotlib.pyplot as plt
 import streamlit as st
 import torch
 
-from audio_utils import LABELS, load_audio_from_bytes
+from audio_utils import LABELS, SAMPLE_RATE, load_audio_from_bytes
 from models import EmotionCNN, EmotionCRNN
 
 st.set_page_config(page_title="Speech Emotion Recognition", layout="centered")
@@ -56,23 +56,27 @@ def plot_audio_diagnostics(audio: np.ndarray, sr: int, logmel: np.ndarray):
 
 
 st.title("Speech Emotion Recognition")
-st.write("Classify vocal expression across 6 emotion categories from short `.wav` recordings.")
-
+st.write("Classify vocal expression across 6 emotion categories by recording live or uploading a `.wav` file.")
 
 models = load_models()
 if not models:
     st.error("No saved models found in `models/`. Run `python train.py` first.")
     st.stop()
 
-col_model, col_file = st.columns([1, 1.3])
-with col_model:
-    selected_name = st.selectbox("Select trained model", list(models.keys()))
-with col_file:
-    uploaded = st.file_uploader("Upload speech audio (.wav)", type=["wav"])
+selected_name = st.selectbox("Select trained model", list(models.keys()))
 
-if uploaded is not None:
-    raw_bytes = uploaded.read()
-    st.audio(raw_bytes, format="audio/wav")
+tab_mic, tab_upload = st.tabs(["Record from Microphone", "Upload .wav File"])
+with tab_mic:
+    recorded_audio = st.audio_input("Record 2–5 seconds of speech", sample_rate=SAMPLE_RATE)
+with tab_upload:
+    uploaded_audio = st.file_uploader("Upload speech audio (.wav)", type=["wav"])
+
+active_source = recorded_audio if recorded_audio is not None else uploaded_audio
+
+if active_source is not None:
+    raw_bytes = active_source.getvalue()
+    if uploaded_audio is not None and recorded_audio is None:
+        st.audio(raw_bytes, format="audio/wav")
 
     try:
         audio, sr, logmel, mfcc_stats = load_audio_from_bytes(raw_bytes)
@@ -80,7 +84,7 @@ if uploaded is not None:
         st.warning(str(err))
         st.stop()
     except Exception as exc:
-        st.error(f"Unreadable or corrupted WAV file: {exc}")
+        st.error(f"Unreadable or corrupted WAV audio: {exc}")
         st.stop()
 
     if st.button("Predict emotion", type="primary", use_container_width=True):
