@@ -1,18 +1,24 @@
 import json
 from pathlib import Path
+import joblib
 import numpy as np
-import soundfile as sf
 import torch
 import torch.nn as nn
 from torch.utils.data import Dataset, DataLoader
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
 from sklearn.metrics import accuracy_score, f1_score, recall_score
 
 from audio_utils import (
     EMOTION_MAP,
     LABELS,
     LABEL_TO_IDX,
-    load_logmel_from_path,
+    add_noise_snr,
+    load_waveform_from_path,
+    spec_augment,
     waveform_to_logmel,
+    waveform_to_mfcc_stats,
 )
 from models import EmotionCNN, EmotionCRNN
 
@@ -59,42 +65,90 @@ def collect_records(data_dir: Path) -> list[dict]:
 
 
 class SERDataset(Dataset):
-    def __init__(self, features: list[np.ndarray], labels: list[int]):
-        self.X = features
-        self.y = labels
+    def __init__(
+        self,
+        waveforms: list[tuple[np.ndarray, int]],
+        labels: list[int],
+        augment: bool = False,
+        seed: int = SEED,
+    ):
+        self.waveforms = waveforms
+        self.labels = labels
+        self.augment = augment
+        self.rng = np.random.default_rng(seed)
+        if not augment:
+            self.cached_X = [waveform_to_logmel(w, sr) for w, sr in waveforms]
 
     def __len__(self) -> int:
-        return len(self.y)
+        return len(self.labels)
 
     def __getitem__(self, idx: int):
-        x = torch.tensor(self.X[idx]).unsqueeze(0)  # (1, 64, 251)
-        y = torch.tensor(self.y[idx], dtype=torch.long)
+        if not self.augment:
+            feat = self.cached_X[idx]
+        else:
+            audio, sr = self.waveforms[idx]
+            if self.rng.random() < 0.6:
+                snr_db = float(self.rng.uniform(5.0, 20.0))
+                audio = add_noise_snr(audio, snr_db, self.rng)
+            feat = waveform_to_logmel(audio, sr)
+            if self.rng.random() < 0.5:
+                feat = spec_augment(feat, self.rng)
+
+        x = torch.tensor(feat, dtype=torch.float32).unsqueeze(0)
+        y = torch.tensor(self.labels[idx], dtype=torch.long)
         return x, y
 
 
-def add_noise_snr(audio: np.ndarray, snr_db: float, rng: np.random.Generator) -> np.ndarray:
-    sig_power = np.mean(audio ** 2) + 1e-12
-    noise_power = sig_power / (10 ** (snr_db / 10.0))
-    noise = rng.normal(0.0, np.sqrt(noise_power), size=audio.shape).astype(np.float32)
-    return audio + noise
-
-
-def evaluate(model: nn.Module, loader: DataLoader, device: torch.device) -> dict:
-    model.eval()
-    preds, targets = [], []
-    with torch.no_grad():
-        for x, y in loader:
-            logits = model(x.to(device))
-            preds.extend(logits.argmax(dim=1).cpu().tolist())
-            targets.extend(y.tolist())
+def compute_metrics(y_true: list[int], y_pred: list[int]) -> dict:
     return {
-        "accuracy": round(float(accuracy_score(targets, preds)), 4),
-        "macro_f1": round(float(f1_score(targets, preds, average="macro")), 4),
-        "uar": round(float(recall_score(targets, preds, average="macro")), 4),
+        "accuracy": round(float(accuracy_score(y_true, y_pred)), 4),
+        "macro_f1": round(float(f1_score(y_true, y_pred, average="macro")), 4),
+        "uar": round(float(recall_score(y_true, y_pred, average="macro")), 4),
     }
 
 
-def train_model(
+def train_svm_baseline(
+    train_wavs: list[tuple[np.ndarray, int]],
+    y_train: list[int],
+    test_wavs: list[tuple[np.ndarray, int]],
+    noisy_test_wavs: list[tuple[np.ndarray, int]],
+    y_test: list[int],
+) -> dict:
+    X_train = np.stack([waveform_to_mfcc_stats(w, sr) for w, sr in train_wavs])
+    X_test = np.stack([waveform_to_mfcc_stats(w, sr) for w, sr in test_wavs])
+    X_noisy = np.stack([waveform_to_mfcc_stats(w, sr) for w, sr in noisy_test_wavs])
+
+    clf = Pipeline([
+        ("scaler", StandardScaler()),
+        ("svm", SVC(kernel="rbf", C=3.0, gamma="scale", probability=True, random_state=SEED)),
+    ])
+    clf.fit(X_train, y_train)
+    joblib.dump(clf, OUT_DIR / "svm_baseline.joblib")
+
+    clean_metrics = compute_metrics(y_test, clf.predict(X_test).tolist())
+    noisy_metrics = compute_metrics(y_test, clf.predict(X_noisy).tolist())
+    print(f"[svm] Clean Test: {clean_metrics} | 10dB Noise Test: {noisy_metrics}\n")
+    return {"clean_test": clean_metrics, "noisy_10db_test": noisy_metrics}
+
+
+def evaluate_torch(model: nn.Module, loader: DataLoader, device: torch.device) -> tuple[dict, float]:
+    model.eval()
+    criterion = nn.CrossEntropyLoss()
+    preds, targets = [], []
+    total_loss, total_items = 0.0, 0
+    with torch.no_grad():
+        for x, y in loader:
+            x, y = x.to(device), y.to(device)
+            logits = model(x)
+            loss = criterion(logits, y)
+            total_loss += float(loss.item()) * len(y)
+            total_items += len(y)
+            preds.extend(logits.argmax(dim=1).cpu().tolist())
+            targets.extend(y.cpu().tolist())
+    return compute_metrics(targets, preds), round(total_loss / max(1, total_items), 4)
+
+
+def train_torch_model(
     name: str,
     model: nn.Module,
     train_loader: DataLoader,
@@ -102,34 +156,47 @@ def train_model(
     test_loader: DataLoader,
     noisy_test_loader: DataLoader,
     device: torch.device,
-) -> dict:
+) -> tuple[dict, dict]:
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
     criterion = nn.CrossEntropyLoss()
     best_val_f1 = -1.0
     ckpt_path = OUT_DIR / f"{name}_best.pt"
+    history = {"train_loss": [], "val_loss": [], "val_macro_f1": []}
 
     for epoch in range(1, EPOCHS + 1):
         model.train()
+        running_loss, count = 0.0, 0
         for x, y in train_loader:
             x, y = x.to(device), y.to(device)
             optimizer.zero_grad()
             loss = criterion(model(x), y)
             loss.backward()
             optimizer.step()
+            running_loss += float(loss.item()) * len(y)
+            count += len(y)
 
-        val_metrics = evaluate(model, val_loader, device)
+        train_loss = round(running_loss / max(1, count), 4)
+        val_metrics, val_loss = evaluate_torch(model, val_loader, device)
+
+        history["train_loss"].append(train_loss)
+        history["val_loss"].append(val_loss)
+        history["val_macro_f1"].append(val_metrics["macro_f1"])
+
         if val_metrics["macro_f1"] > best_val_f1:
             best_val_f1 = val_metrics["macro_f1"]
             torch.save(model.state_dict(), ckpt_path)
 
         if epoch % 5 == 0 or epoch == 1:
-            print(f"[{name}] Epoch {epoch:02d}/{EPOCHS} | val_macro_f1={val_metrics['macro_f1']:.4f}")
+            print(
+                f"[{name}] Epoch {epoch:02d}/{EPOCHS} | "
+                f"train_loss={train_loss:.4f} | val_loss={val_loss:.4f} | val_macro_f1={val_metrics['macro_f1']:.4f}"
+            )
 
     model.load_state_dict(torch.load(ckpt_path, map_location=device, weights_only=True))
-    clean_metrics = evaluate(model, test_loader, device)
-    noisy_metrics = evaluate(model, noisy_test_loader, device)
+    clean_metrics, _ = evaluate_torch(model, test_loader, device)
+    noisy_metrics, _ = evaluate_torch(model, noisy_test_loader, device)
     print(f"[{name}] Clean Test: {clean_metrics} | 10dB Noise Test: {noisy_metrics}\n")
-    return {"clean_test": clean_metrics, "noisy_10db_test": noisy_metrics}
+    return {"clean_test": clean_metrics, "noisy_10db_test": noisy_metrics}, history
 
 
 def main():
@@ -142,34 +209,45 @@ def main():
     test_recs = [r for r in records if r["split"] == "test"]
     print(f"Clips -> train: {len(train_recs)}, val: {len(val_recs)}, test: {len(test_recs)}")
 
-    train_ds = SERDataset([load_logmel_from_path(r["path"]) for r in train_recs], [r["label"] for r in train_recs])
-    val_ds = SERDataset([load_logmel_from_path(r["path"]) for r in val_recs], [r["label"] for r in val_recs])
-    test_ds = SERDataset([load_logmel_from_path(r["path"]) for r in test_recs], [r["label"] for r in test_recs])
+    train_wavs = [load_waveform_from_path(r["path"]) for r in train_recs]
+    val_wavs = [load_waveform_from_path(r["path"]) for r in val_recs]
+    test_wavs = [load_waveform_from_path(r["path"]) for r in test_recs]
 
-    # Build deterministic 10 dB noisy copy of test set
+    y_train = [r["label"] for r in train_recs]
+    y_val = [r["label"] for r in val_recs]
+    y_test = [r["label"] for r in test_recs]
+
     rng = np.random.default_rng(SEED)
-    noisy_features = []
-    for r in test_recs:
-        audio, sr = sf.read(r["path"], dtype="float32")
-        if audio.ndim > 1:
-            audio = audio.mean(axis=1)
-        noisy_features.append(waveform_to_logmel(add_noise_snr(audio, 10.0, rng), sr))
-    noisy_test_ds = SERDataset(noisy_features, [r["label"] for r in test_recs])
-
-    train_loader = DataLoader(train_ds, batch_size=BATCH_SIZE, shuffle=True)
-    val_loader = DataLoader(val_ds, batch_size=BATCH_SIZE)
-    test_loader = DataLoader(test_ds, batch_size=BATCH_SIZE)
-    noisy_test_loader = DataLoader(noisy_test_ds, batch_size=BATCH_SIZE)
+    noisy_test_wavs = [(add_noise_snr(w, 10.0, rng), sr) for w, sr in test_wavs]
 
     results = {}
-    for name, model in [("cnn", EmotionCNN(len(LABELS))), ("crnn", EmotionCRNN(len(LABELS)))]:
-        results[name] = train_model(
-            name, model.to(device), train_loader, val_loader, test_loader, noisy_test_loader, device
+    histories = {}
+
+    # 1. Classical ML Baseline (RBF-SVM on MFCC + Delta stats)
+    results["svm_mfcc"] = train_svm_baseline(train_wavs, y_train, test_wavs, noisy_test_wavs, y_test)
+
+    clean_train_loader = DataLoader(SERDataset(train_wavs, y_train, augment=False), batch_size=BATCH_SIZE, shuffle=True)
+    aug_train_loader = DataLoader(SERDataset(train_wavs, y_train, augment=True, seed=SEED), batch_size=BATCH_SIZE, shuffle=True)
+    val_loader = DataLoader(SERDataset(val_wavs, y_val, augment=False), batch_size=BATCH_SIZE)
+    test_loader = DataLoader(SERDataset(test_wavs, y_test, augment=False), batch_size=BATCH_SIZE)
+    noisy_test_loader = DataLoader(SERDataset(noisy_test_wavs, y_test, augment=False), batch_size=BATCH_SIZE)
+
+    # 2. Clean-trained 2D CNN & CRNN
+    for name, model, loader in [
+        ("cnn", EmotionCNN(len(LABELS)), clean_train_loader),
+        ("crnn", EmotionCRNN(len(LABELS)), clean_train_loader),
+        ("crnn_aug", EmotionCRNN(len(LABELS)), aug_train_loader),
+    ]:
+        set_seed(SEED)
+        res, hist = train_torch_model(
+            name, model.to(device), loader, val_loader, test_loader, noisy_test_loader, device
         )
+        results[name] = res
+        histories[name] = hist
 
     with open(OUT_DIR / "metrics.json", "w") as f:
-        json.dump({"labels": LABELS, "results": results}, f, indent=2)
-    print("Saved models and metrics to models/")
+        json.dump({"labels": LABELS, "results": results, "histories": histories}, f, indent=2)
+    print("Saved all models, histories, and metrics to models/")
 
 
 if __name__ == "__main__":
