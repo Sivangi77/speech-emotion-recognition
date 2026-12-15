@@ -57,10 +57,7 @@ def plot_audio_diagnostics(audio: np.ndarray, sr: int, logmel: np.ndarray):
 
 st.title("Speech Emotion Recognition")
 st.write("Classify vocal expression across 6 emotion categories from short `.wav` recordings.")
-st.info(
-    "Scope note: Models are trained on acted benchmark speech (RAVDESS). "
-    "Predicted probabilities reflect vocal expression labels rather than true internal feelings."
-)
+
 
 models = load_models()
 if not models:

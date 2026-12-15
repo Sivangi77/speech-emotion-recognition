@@ -2,7 +2,8 @@
 
 An applied audio machine learning and deep learning project that classifies short speech recordings into six emotion categories (`neutral`, `happy`, `sad`, `angry`, `fearful`, `disgust`) using Log-Mel spectrograms, MFCC features, PyTorch, and Streamlit.
 
-> **Scope note:** Models are trained on acted benchmark speech from RAVDESS. Predictions represent vocal expression categories defined by the dataset, not a person's actual internal emotional state.
+**Live Demo:** [speech-emotion--recognition.streamlit.app](https://speech-emotion--recognition.streamlit.app/)
+
 
 ## Overview
 
