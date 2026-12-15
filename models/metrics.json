@@ -1,0 +1,36 @@
+{
+  "labels": [
+    "neutral",
+    "happy",
+    "sad",
+    "angry",
+    "fearful",
+    "disgust"
+  ],
+  "results": {
+    "cnn": {
+      "clean_test": {
+        "accuracy": 0.3523,
+        "macro_f1": 0.348,
+        "uar": 0.349
+      },
+      "noisy_10db_test": {
+        "accuracy": 0.2216,
+        "macro_f1": 0.1023,
+        "uar": 0.2031
+      }
+    },
+    "crnn": {
+      "clean_test": {
+        "accuracy": 0.5739,
+        "macro_f1": 0.5411,
+        "uar": 0.5417
+      },
+      "noisy_10db_test": {
+        "accuracy": 0.25,
+        "macro_f1": 0.1225,
+        "uar": 0.2292
+      }
+    }
+  }
+}
